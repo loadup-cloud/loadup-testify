@@ -1,26 +1,12 @@
 # LoadUp Testify
 
-Testify 是 JUnit Jupiter / Spring Boot Test 的测试辅助工具，提供案例文件加载、变量展开、数据准备，以及响应、异常和数据库断言。测试顺序与业务调用由普通
-Java 测试控制；Testify 不负责工作流编排、HTTP 请求、Mock、建表或生产运行时功能。
+Testify 为 Spring Boot 集成测试管理用例级数据库夹具。测试代码调用真实 Service、Facade 或 HTTP 入口，并用 Java 写断言。Testify 负责按键准备数据、提交事务、验证数据库期望和清理。
 
-## 接入
+## 1. 添加测试依赖
 
-在 `dependencyManagement` 导入 [Testify BOM](loadup-testify-bom/README.md)，再以 `test` scope 添加 starter。JUnit 与
-Spring Boot Test 由消费工程的 BOM 管理，需显式添加；真实数据库测试还需消费工程提供 JDBC driver、schema 初始化和可选
-Testcontainers。
+示例使用 Java 25 和 Spring Boot 4.2。消费项目通过 Boot 父 POM 或 BOM 管理 Spring 与 JDBC 驱动版本。LoadUp 制品版本按项目依赖管理配置，以下使用当前仓库的快照坐标。
 
 ```xml
-<dependencyManagement>
-    <dependencies>
-        <dependency>
-            <groupId>io.github.loadup-cloud</groupId>
-            <artifactId>loadup-testify-bom</artifactId>
-            <version>0.0.1-SNAPSHOT</version>
-            <type>pom</type>
-            <scope>import</scope>
-        </dependency>
-    </dependencies>
-</dependencyManagement>
 <dependencies>
     <dependency>
         <groupId>org.springframework.boot</groupId>
@@ -30,44 +16,171 @@ Testcontainers。
     <dependency>
         <groupId>io.github.loadup-cloud</groupId>
         <artifactId>loadup-testify-spring-boot-starter</artifactId>
+        <version>0.0.1-SNAPSHOT</version>
+        <scope>test</scope>
+    </dependency>
+    <dependency>
+        <groupId>io.github.loadup-cloud</groupId>
+        <artifactId>loadup-components-testcontainers</artifactId>
+        <version>0.0.1-SNAPSHOT</version>
+        <scope>test</scope>
+    </dependency>
+    <dependency>
+        <groupId>com.mysql</groupId>
+        <artifactId>mysql-connector-j</artifactId>
         <scope>test</scope>
     </dependency>
 </dependencies>
 ```
 
-## 最小断言
+PostgreSQL 项目改用 `org.postgresql:postgresql` 和 `ContainerType.POSTGRESQL`。本地从相邻源码接入时，在 Testify 根目录安装 Starter。
 
-通过构造器注入 `ScenarioAssert`，将实际结果与字段期望比较：
+```bash
+mvnd -B -ntp -T 1 clean install -DskipTests
+```
+
+## 2. 准备测试上下文
+
+1. 在测试类上添加 `@TestifyTest(classes = TestApplication.class)`。将 `TestApplication` 替换为项目的 Boot 启动类或测试配置入口。
+2. 使用 `@EnableTestContainers(value = ContainerType.MYSQL, reuse = false)` 启动容器。已有专用测试数据库的工程也可以由自己的测试配置提供连接。
+3. 在测试资源中启动应用已有迁移，或用测试 profile 配置 `spring.sql.init.mode=always` 与 `spring.sql.init.schema-locations`。Testify 的表名、列名对应应用实际表结构。
+4. 确保上下文能解析业务使用的 `DataSource`、`JdbcClient` 以及绑定同一数据源的 `DataSourceTransactionManager`。由 Boot 或工程装配。使用夹具准备的测试方法应在外层事务之外执行。
+
+示例的 SQL 初始化配置放在 `src/test/resources/application-test.yml`。使用这份配置时，通过 `@ActiveProfiles("test")` 或项目已有方式激活 `test` profile。
+
+```yaml
+spring:
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+```
+
+## 3. 编写夹具和用例
+
+在 `src/test/java` 声明模块自己的夹具。每个 `TestifyFixture<I, T>` 实现 `plan(I)`，返回业务数据和一份按父表、子表排序的计划。可以用实现类、Lambda 或方法引用。
+
+| 计划操作 | 用途 |
+| --- | --- |
+| `FixturePlan.insert(key, columns)` | 由框架预置一行。键列由 `RowKey` 提供，其他列放入 `columns`。 |
+| `FixturePlan.reserve(key)` | 登记将由业务创建的行。框架在准备时清除该键的残留，在测试结束时按键收尾。 |
+| `FixturePlan.of(data, operations...)` | 将有序计划与测试要使用的业务数据一起返回。 |
+
+下面以示例模块的服务和模型为背景。为创建用例预留用户编号，为查询用例准备一行用户。
 
 ```java
-private final ScenarioAssert assertions;
+static final TestifyFixture<String, User> NEW_USER = name -> {
+    String id = UUID.randomUUID().toString();
+    User user = new User(id, name, id + "@example.test");
+    return FixturePlan.of(user, FixturePlan.reserve(userKey(user)));
+};
 
-@Autowired
-MyServiceTest(ScenarioAssert assertions) {
-    this.assertions = assertions;
-}
+static final TestifyFixture<String, User> EXISTING_USER = name -> {
+    String id = UUID.randomUUID().toString();
+    User user = new User(id, name, id + "@example.test");
+    return FixturePlan.of(user, FixturePlan.insert(userKey(user), Map.of(
+            "user_name", name,
+            "email", user.getEmail(),
+            "status", "ACTIVE",
+            "created_at", user.getCreatedAt())));
+};
 
-@Test
-void verifiesResultFields() {
-    assertions.verify(
-            Map.of("status", "CREATED", "amount", 1200),
-            Map.of("status", "CREATED", "amount", Map.of("op", "ge", "val", 1000)));
+static RowKey userKey(User user) {
+    return RowKey.of("users", "user_id", user.getUserId());
 }
 ```
 
-## 使用边界
+测试方法通过参数接收 `FixtureSession`。调用 `db.given` 后，框架验证整个计划，并在一个事务内逆序预清理、正序插入。事务提交后才返回业务数据。
 
-- 无数据库时可使用响应、异常和变量断言；starter 的 JDBC 依赖仍可能触发数据源自动配置，按 Spring Boot 版本排除相应
-  `DataSourceAutoConfiguration`。
-- `TestScenario.clean` 是物理删除，只能用于独占测试数据；使用唯一业务 ID 和限定范围清理。JDBC 不触发应用 ORM
-  的审计、租户或逻辑删除监听器。
-- 异步断言需要可见的已提交数据。测试事务未提交时，后台消费者通常无法读取；共享容器并行测试不要整表清理。
-- 案例文件应来自可信测试资源；SpEL 变量表达式不是不可信输入的沙箱。解析变量、绑定业务输入和调用服务都由测试显式执行。
-- `TestScenario.assertDb` 与 `ScenarioAssert.verifyDb` 是不同 API，默认等待策略和失败语义不同。
+```java
+@TestifyTest(classes = TestApplication.class)
+@EnableTestContainers(value = ContainerType.MYSQL, reuse = false)
+class UserServiceIT {
 
-## 文档导航
+    @Autowired
+    private UserService userService;
 
-- [Starter 接入与自动配置](loadup-testify-spring-boot-starter/README.md)：Bean 条件、案例加载、JDBC API 和扩展入口。
-- [断言引擎接入与语义](loadup-testify-core/README.md)：变量函数、操作符、数据库匹配、异常比较和失败报告。
-- [总体架构](ARCHITECTURE.md)：模块职责、依赖方向、生命周期与隔离不变量。
-- [可执行示例](loadup-testify-test/README.md)：测试资源、示例场景和运行方式。
+    @Test
+    void createsAnActiveUser(FixtureSession db) {
+        User input = db.given(NEW_USER, "Grace");
+
+        User saved = userService.createUser(input);
+
+        assertThat(saved.getUserId()).isEqualTo(input.getUserId());
+        db.expect(userKey(input), "status", "ACTIVE");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Ada", "Grace"})
+    void readsAnExistingUser(String name, FixtureSession db) {
+        User existing = db.given(EXISTING_USER, name);
+
+        User found = userService.getUserById(existing.getUserId());
+
+        assertThat(found.getUserName()).isEqualTo(name);
+    }
+}
+```
+
+同一方法多组输入可使用 JUnit 参数源，`FixtureSession` 放在数据参数之后。完整类与 imports 可参照 [用户夹具](src/test/java/io/github/loadup/testify/test/service/UserFixture.java) 和 [用户集成测试](src/test/java/io/github/loadup/testify/test/service/UserServiceIT.java)。
+
+## 4. 复合键、父子表与数据库断言
+
+使用 `RowKey.of("members", Map.of("tenant_id", tenantId, "member_id", memberId))` 声明复合键。所有键列共同限定准备、断言和清理的范围。多个表在同一计划中按父表、子表排列。若数据库生成了主键，提前以本例专属的用户名、请求号等唯一业务键声明 `reserve`。
+
+例如，下面的计划把部门和成员作为一组提交，并将成员键返回给测试。
+
+```java
+TestifyFixture<String, RowKey> departmentWithMember = tenantId -> {
+    RowKey department = RowKey.of("fixture_department", Map.of(
+            "tenant_id", tenantId, "department_id", "engineering"));
+    RowKey member = RowKey.of("fixture_member", Map.of(
+            "tenant_id", tenantId, "member_id", "developer"));
+    return FixturePlan.of(
+            member,
+            FixturePlan.insert(department, Map.of("name", "Engineering")),
+            FixturePlan.insert(member, Map.of("department_id", "engineering", "status", "PENDING")));
+};
+
+RowKey member = db.given(departmentWithMember, UUID.randomUUID().toString());
+db.expect(member, "status", "PENDING");
+```
+
+数据库期望只接受本次用例已经登记的键，校验发生在测试方法成功返回后。响应、异常、Mock 交互等断言可直接使用 AssertJ、JUnit 或 Mockito。
+
+```java
+db.expect(row, "status", "ACTIVE");
+db.expect(row, "balance", new BigDecimal("12.30"));
+db.expectTime(row, "updated_at", expectedTime, Duration.ofMillis(100));
+db.expectJson(row, "payload", Map.of("ready", true, "steps", List.of(1, 2)));
+db.eventually(Duration.ofSeconds(3)).expect(row, "status", "PROCESSED");
+```
+
+| 调用 | 行为 |
+| --- | --- |
+| `expect` | 单次读取。数字按数值比较，字符串逐字比较，`null` 匹配 SQL NULL。 |
+| `expectTime` | 差值小于或等于非负容差即通过。本地日期时间使用 `LocalDateTime`，带偏移值按时间点比较。 |
+| `expectJson` | 接受 JSON 文本、Map、List 或 JsonNode，比较完整结构。对象键顺序无关，数组顺序参与比较。 |
+| `eventually` | 为通过该入口登记的每条期望配置轮询上限。缺行或值不符会重读，SQL 错误或多行命中立即失败。 |
+
+异步任务若仍会写入本例数据，测试应在最终清理前等待任务完成。测试方法失败时直接进入收尾，Testify 仍会清理已登记的键。
+
+## 5. 运行与排查
+
+在 Testify 根目录定向运行 MySQL 集成测试。需要可用的 Docker 和 `mysql:8.0`。
+
+```bash
+mvnd -B -ntp -T 1 clean test \
+  -Dtest=UserServiceIT,FixtureLifecycleIT,FixtureRelationsIT
+```
+
+业务模块沿用自己的 Surefire 或 Failsafe 配置。断言失败会显示表、键、列及期望和实际值。轮询超时保留最后一次差异。若测试同时发生清理异常，JUnit 会将其附加到首个失败。
+
+## 源码导航
+
+同一个 Starter JAR 提供夹具契约和 Spring/JUnit 运行支持。示例服务、容器及测试资源都位于测试源集。
+
+- [总体架构与流程图](ARCHITECTURE.md)
+- [夹具接口](src/main/java/io/github/loadup/testify/fixture)
+- [父子表事务与异步断言测试](src/test/java/io/github/loadup/testify/test/service/FixtureRelationsIT.java)
+- [设计与实施记录](testify-design.md)

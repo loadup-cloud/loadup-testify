@@ -1,98 +1,121 @@
-# Testify 架构与设计
+# Testify 架构
 
-## 定位与职责边界
+Testify 以 JUnit 测试调用为数据隔离单位。业务夹具描述数据，JUnit 扩展建立用例会话，JDBC 执行器掌握准备事务和清理。测试方法直接调用被测业务。Spring Boot 提供应用上下文，容器与数据库结构由消费工程配置。
 
-Testify 是测试依赖，减少测试中的数据准备和断言重复。JUnit 控制测试生命周期，Spring Boot 创建测试上下文，Testcontainers
-提供真实环境；Testify 接收测试明确交付的数据和实际结果。不引入 YAML 工作流、方法反射调用、全局 AOP Mock 或生产运行时。
+## 制品与包边界
 
-## 模块依赖
+Testify 发布一个 `io.github.loadup-cloud:loadup-testify-spring-boot-starter` JAR。夹具契约和运行实现具有相同的消费入口和发布周期，由 Java 包区分职责。源码示例与集成测试放在测试源集。POM 导入 Framework BOM 管理 LoadUp 依赖。
 
 ```mermaid
 flowchart LR
-  A[assert-engine（变量引擎 + 断言引擎）] --> C[commons-json]
-  S[spring-boot-starter] --> A
-  T[test 示例工程] --> S
+    Consumer["消费项目的测试"]
+    Samples["src/test：示例与回归"]
+    subgraph Starter["loadup-testify-spring-boot-starter"]
+        API["fixture：计划、键和断言契约"]
+        Runtime["starter.fixture：JUnit 扩展、JDBC 会话和比较"]
+        Runtime --> API
+    end
+    Boot["Spring Boot Test 和 Spring JDBC"]
+    JUnit["JUnit Jupiter"]
+    Containers["LoadUp Testcontainers"]
+    Database[("测试数据库")]
+
+    Consumer --> API
+    Consumer --> Runtime
+    Samples --> Runtime
+    Consumer --> Containers
+    Samples --> Containers
+    Runtime --> Boot
+    Runtime --> JUnit
+    Boot --> Database
+    Containers --> Database
 ```
 
-箭头表示依赖，聚合 POM 本身没有执行逻辑。assert-engine 负责变量解析、响应/数据库/异常比较和 diff；starter 提供 Spring
-装配、案例加载及便捷 JDBC API。变量解析复用 loadup-commons-json 的 JsonUtil。Testcontainers 是独立组件，不是 Testify 内置后端。
+| 位置 | 职责 |
+| --- | --- |
+| `io.github.loadup.testify.fixture` | Java 标准库定义的 `TestifyFixture`、`FixturePlan`、`RowKey`、`FixtureSession` 和 `FixtureExpectations`。 |
+| `io.github.loadup.testify.starter.fixture` | `@TestifyTest`、会话解析、计划执行、字段比较、异步校验和清理。 |
+| `src/test` | MySQL Testcontainers、示例服务、建表脚本和生命周期回归。消费工程自选容器和 JDBC 驱动。 |
 
-## 调用路径
+## 装配和会话
 
-```text
-JUnit @MethodSource → CaseFiles → TestifyCase
-                                ↓
-                   VariableEngine.resolveVariables
-                                ↓
-                   resolveValue(input) → 类型绑定
-                                ↓
-                   测试代码调用 Service/Facade/HTTP
-                                ↓
-                   ScenarioAssert → Response/DB/Exception Engine
-                                ↓
-                   OperatorProcessor → Matcher → DiffReportBuilder
+`@TestifyTest` 组合 `@SpringBootTest` 和 `TestifyExtension`。`ParameterResolver` 为测试方法的 `FixtureSession` 参数取出或创建会话，保存于本次调用的 `ExtensionContext.Store`。普通测试和参数化测试的每次调用各有独立的登记集合和期望列表。
+
+会话从 Spring 上下文解析 `JdbcClient`、`DataSource` 和 `DataSourceTransactionManager`，并检查事务管理器的数据源与选中的数据源一致。应用的 JDBC Bean 负责连接和 SQL 执行。Testify 使用消费工程选定的数据库和 schema。
+
+## 六步执行流程
+
+```mermaid
+sequenceDiagram
+    participant J as JUnit Jupiter
+    participant X as TestifyExtension
+    participant T as 测试方法
+    participant F as 业务夹具
+    participant S as JdbcFixtureSession
+    participant B as 被测业务
+    participant D as 数据库
+
+    J->>X: 解析 FixtureSession
+    X-->>T: 返回本次调用的会话
+    T->>S: given(fixture, input)
+    S->>F: plan(input)
+    F-->>S: 业务数据和有序操作
+    S->>S: 校验整份计划并登记键
+    S->>D: 1. 逆序预清理 insert 和 reserve 的键
+    S->>D: 2. 正序执行 insert 并提交准备事务
+    S-->>T: 返回业务数据
+    T->>B: 3. 调用业务
+    B-->>T: 业务结果
+    T->>T: 4. 校验返回值或预期异常
+    T->>S: 登记数据库期望
+    J->>X: afterTestExecution
+    opt 测试方法成功
+        X->>S: 5. 验证已登记的期望
+        S->>D: 立即读取或按上限轮询
+    end
+    J->>X: afterEach
+    X->>S: 6. 清理并移除会话
+    S->>D: 逆序按键删除
 ```
 
-数据库准备走另一条显式路径：TestScenario.clean/insert → JdbcTemplate。异步断言是 TestScenario.assertDb → DbAssert，或
-verifyDb → DbAssertEngine。两种 API 不共享默认等待策略。
+## 计划、事务与范围
 
-## 自动配置与生命周期
+- `plan(I)` 描述测试输入和操作顺序。`insert` 写入列值。`reserve` 将业务负责写入的键纳入预清理和最终清理。
+- 执行前验证标识符、键、重复登记以及列冲突。键必须包含至少一个非空等值条件。SQL 值使用参数绑定。
+- 计划以父表、子表的依赖顺序提供。准备在一个新的 READ COMMITTED 事务中逆序预清理，正序写入，再提交。任一写入失败会回滚整个准备事务。外键保持启用。
+- 业务调用在准备事务提交后开始，由应用管理自己的事务。夹具准备遇到外层测试事务时立即失败。异步任务读取已提交数据。
+- 最终清理按登记逆序执行。每个键在独立事务中删除，一个键失败后仍会尝试后续键。框架只处理已登记的键。
+- 同一容器可运行多个用例。隔离要求各用例拥有各自的唯一键。进程被强制终止时，由专用测试数据库或容器的生命周期回收剩余数据。
 
-TestifyAutoConfiguration 在 DataSource/JdbcTemplate 自动配置之后执行，要求 JdbcTemplate 类可加载。各 Bean 使用
-ConditionalOnMissingBean，消费测试可替换：
+## 断言与失败分支
 
-| Bean                  | 前置条件                          | 责任                                     |
-|-----------------------|-----------------------------------|------------------------------------------|
-| VariableEngine        | 无额外 Bean 条件                  | 默认只注册 TimeFunction / CommonFunction |
-| ResponseAssertEngine  | VariableEngine                    | 响应字段与 JsonPath                      |
-| ExceptionAssertEngine | VariableEngine                    | 根因类型与消息                           |
-| TestScenario          | JdbcTemplate Bean                 | JDBC 准备/清理与轮询入口                 |
-| DbAssertEngine        | JdbcTemplate Bean、VariableEngine | 多行数据库断言                           |
-| ScenarioAssert        | 两个非 DB 引擎，DB 引擎可选       | 对外断言门面                             |
+```mermaid
+flowchart TD
+    A["构建并预检计划"] --> B{"通过预检"}
+    B -- 否 --> C["报告计划错误"]
+    B -- 是 --> D["登记键并执行准备事务"]
+    D --> E{"准备成功"}
+    E -- 否 --> F["回滚并报告准备错误"]
+    E -- 是 --> G["执行业务与 Java 断言"]
+    G --> H{"测试方法成功"}
+    H -- 是 --> I["执行已登记的数据库断言"]
+    H -- 否 --> J["跳过数据库断言"]
+    C --> K["清理此前已登记的键"]
+    F --> K
+    I --> K
+    J --> K
+    K --> L{"清理失败"}
+    L -- 否 --> M["返回原测试结果"]
+    L -- 是 --> N{"已有失败"}
+    N -- 是 --> O["保留主异常并附加清理异常"]
+    N -- 否 --> P["报告清理失败"]
+```
 
-TestScenario/引擎是 Spring Bean；DbAssert 是每次 assertDb 创建的可变链式对象，不应跨测试共享。用例变量 context
-由测试每次生成，不存在自动的测试级变量生命周期管理。自定义函数注册表在构造 VariableEngine 时确定，默认配置不收集函数 Bean。
+数据库期望按登记顺序执行，每次查询按完整键定位单行。缺行与字段不符可以轮询，多行命中或 SQL 错误立即失败。轮询使用单调时钟限定各条断言的等待时间，单次 JDBC 请求时限由数据源控制。数字、时间和 JSON 比较策略在 Starter 内部。数据库断言失败同样会进入清理。
 
-## 数据、事务与隔离
+## 验证入口
 
-测试夹具通过 JDBC 显式写入 ID 和审计时间。测试负责表结构、完整必填字段、唯一
-ID、租户范围和清理。同步测试可利用事务回滚；异步消费者需要已提交的测试数据，不能默认依赖测试线程的事务。
+- `UserServiceIT`、`FixtureLifecycleIT` 和 `FixtureRelationsIT` 验证 MySQL 上的计划执行、精确断言、并行隔离、回滚和清理。
+- UPMS 消费试点在 PostgreSQL 18 上验证创建和查询部门下用户。
 
-容器复用只复用数据库实例，不等于样本隔离。整表删除与 schema.sql 重建不适合共享数据库上的并行测试。业务
-ScopedValue/安全身份/追踪上下文由被测试应用按自身规则传播，Testify 不自动设置。
-
-## 断言与失败语义
-
-响应比较是期望字段驱动，不是默认整对象严格一致。根层 JsonPath 和字段操作符通过递归检查；失败收集 FieldDiff，再输出带路径的
-AssertionError。数据库差异增加行索引和缺失行信息。异常比较先取最深 cause，与外层业务 ResultCode 断言职责不同。
-
-未知操作符回退 eq；变量解析失败常保留占位符而不是立即抛错。这些宽松路径可能造成配置错误不明显，测试应校验变量及明确操作符。对象
-Map 的空值和集合空值处理存在差异，不能把解析过程当作原样保留的 JSON transformation。
-
-## 已实现能力与局限
-
-| 已实现                        | 当前限制                                                                   |
-|-------------------------------|----------------------------------------------------------------------------|
-| 文件批量输入                  | 无自动业务调用、请求发送和流程编排                                         |
-| 对象/JSON/数据库/异常比较     | 无统一全局超时、默认上下文提取或事务管理                                   |
-| 自定义表达式函数              | 需要显式替换 VariableEngine 注册，不自动发现 Bean                          |
-| 轮询数据库状态                | DbAssert 与 DbAssertEngine 策略不同，SQL 错误重试行为也不同                |
-| 多行 strict / _match / _count | 读取范围由匹配条件决定；无条件回退 LIMIT 100，没有稳定排序或全表完整性保证 |
-| 测试 JSON 绑定                | 静态/私有 Mapper，不复用 Boot 的全局 Jackson 设置                          |
-
-这些限制应作为接入契约，不能在文档中写成已完成的能力。增加新的传输、Mock 或环境能力前，优先组合成熟测试工具。
-
-## 扩展与验证
-
-替换 VariableEngine 可增加函数；替换引擎 Bean 可修改断言策略。OperatorMatcher 是 Java 接口，但 OperatorProcessor
-当前使用固定静态列表，不是 Spring SPI；仅声明自定义 matcher Bean 不生效。
-
-已有验证源码包括
-ScenarioAssertTest、TestifyAutoConfigurationTest、UserServiceIT、UserServiceBatchIT。职责和执行命令见 [测试模块](loadup-testify-test/README.md)
-。待验收：当前版本的 Maven 与真实数据库测试。接入手册见 [README.md](README.md)。
-
-## BOM 与父 POM
-
-`loadup-testify-bom` 是独立 POM 制品，管理 core 和 starter 的版本，不包含执行示例模块，也不导入 framework BOM。
-仓库根父 POM 分别导入 Testify BOM 与 loadup-framework-bom，负责为自身子模块提供版本。
-普通消费方导入 Testify BOM 即可取得两个测试工具坐标的版本，不必继承本仓库父 POM。
+接入和运行命令见 [README](README.md)。

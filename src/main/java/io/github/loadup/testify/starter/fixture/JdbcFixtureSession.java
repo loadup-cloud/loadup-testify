@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.jdbc.core.RowMapper;
@@ -86,12 +87,20 @@ final class JdbcFixtureSession implements FixtureSession {
     }
 
     @Override
+    public FixtureExpectations assertNow() {
+        return new ColumnExpectations(Duration.ZERO, 0, this::verify);
+    }
+
+    @Override
     public FixtureExpectations eventually(Duration timeout) {
         Objects.requireNonNull(timeout, "Database assertion timeout");
         if (timeout.isNegative()) {
             throw new IllegalArgumentException("Database assertion timeout must not be negative: " + timeout);
         }
-        return new ColumnExpectations(timeout, timeout.toNanos());
+        return new ColumnExpectations(timeout, timeout.toNanos(), expectation -> {
+            requireOwned(expectation.row());
+            expectations.add(expectation);
+        });
     }
 
     void verifyExpectations() {
@@ -229,10 +238,12 @@ final class JdbcFixtureSession implements FixtureSession {
 
         private final Duration timeout;
         private final long timeoutNanos;
+        private final Consumer<Expectation> onExpectation;
 
-        private ColumnExpectations(Duration timeout, long timeoutNanos) {
+        private ColumnExpectations(Duration timeout, long timeoutNanos, Consumer<Expectation> onExpectation) {
             this.timeout = timeout;
             this.timeoutNanos = timeoutNanos;
+            this.onExpectation = onExpectation;
         }
 
         @Override
@@ -252,8 +263,7 @@ final class JdbcFixtureSession implements FixtureSession {
 
         private void add(
                 RowKey row, String column, RowMapper<Object> reader, Function<Object, MatchResult> comparison) {
-            requireOwned(row);
-            expectations.add(
+            onExpectation.accept(
                     new Expectation(row, RowKey.requireIdentifier(column), reader, comparison, timeout, timeoutNanos));
         }
     }

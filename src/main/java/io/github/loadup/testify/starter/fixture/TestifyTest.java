@@ -37,4 +37,10 @@ public @interface TestifyTest {
 
     @AliasFor(annotation = SpringBootTest.class)
     Class<?>[] classes() default {};
+
+    @AliasFor(annotation = SpringBootTest.class)
+    String[] properties() default {};
+
+    @AliasFor(annotation = SpringBootTest.class)
+    SpringBootTest.WebEnvironment webEnvironment() default SpringBootTest.WebEnvironment.MOCK;
 }

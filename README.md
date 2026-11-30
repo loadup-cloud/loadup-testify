@@ -15,7 +15,7 @@ Testify 为 Spring Boot 集成测试管理用例级数据库夹具。测试代�
     </dependency>
     <dependency>
         <groupId>io.github.loadup-cloud</groupId>
-        <artifactId>loadup-testify-spring-boot-starter</artifactId>
+        <artifactId>loadup-testify</artifactId>
         <version>0.0.1-SNAPSHOT</version>
         <scope>test</scope>
     </dependency>
@@ -162,6 +162,8 @@ db.eventually(Duration.ofSeconds(3)).expect(row, "status", "PROCESSED");
 | `expectTime` | 差值小于或等于非负容差即通过。本地日期时间使用 `LocalDateTime`，带偏移值按时间点比较。 |
 | `expectJson` | 接受 JSON 文本、Map、List 或 JsonNode，比较完整结构。对象键顺序无关，数组顺序参与比较。 |
 | `eventually` | 为通过该入口登记的每条期望配置轮询上限。缺行或值不符会重读，SQL 错误或多行命中立即失败。 |
+
+已有代码负责数据准备和清理时，可对业务生成的行使用即时只读断言。例如在 Pay 的读取快照中调用 `db.assertNow().expect(row, "state", "SUCCEEDED")`。该调用只查询一次，使用当前事务，键无需登记。它既不预清理，也不把行加入测试结束时的删除范围。
 
 异步任务若仍会写入本例数据，测试应在最终清理前等待任务完成。测试方法失败时直接进入收尾，Testify 仍会清理已登记的键。
 

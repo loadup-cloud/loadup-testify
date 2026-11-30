@@ -19,7 +19,7 @@ package io.github.loadup.testify.fixture;
 import java.time.Duration;
 import java.time.temporal.Temporal;
 
-/** Column checks performed after the test body succeeds. */
+/** Column checks for a row identified by an exact key. */
 public interface FixtureExpectations {
 
     /** Compare values, comparing two numbers by value regardless of JDBC type or scale. */

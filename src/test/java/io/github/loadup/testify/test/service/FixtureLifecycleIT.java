@@ -53,6 +53,8 @@ import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
 import org.junit.platform.launcher.listeners.TestExecutionSummary;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @TestifyTest(classes = TestApplication.class)
 @EnableTestContainers(value = ContainerType.MYSQL, reuse = false)
@@ -79,6 +81,9 @@ class FixtureLifecycleIT {
 
     @Autowired
     private JdbcClient jdbc;
+
+    @Autowired
+    private DataSourceTransactionManager transactionManager;
 
     @Test
     void parallelInvocationsCleanOnlyTheirOwnRows() {
@@ -125,6 +130,25 @@ class FixtureLifecycleIT {
                 .anyMatch(message -> message.contains(".label expected <12> but was <0012>"))
                 .anyMatch(message -> message.contains(".occurred_at") && message.contains("exceeds tolerance"))
                 .anyMatch(message -> message.contains(".payload") && message.contains("JSON structure differs"));
+    }
+
+    @Test
+    void immediateChecksSeeTheCurrentTransaction(FixtureSession db) {
+        String id = UUID.randomUUID().toString();
+        RowKey row = RowKey.of("users", "user_id", id);
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            jdbc.sql("INSERT INTO users (user_id, user_name) VALUES (?, ?)")
+                    .params(id, "Uncommitted")
+                    .update();
+
+            db.assertNow().expect(row, "user_name", "Uncommitted");
+            assertThatThrownBy(() -> db.assertNow().expect(row, "user_name", "Different"))
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("expected <Different> but was <Uncommitted>");
+        });
+
+        assertThat(rowCount(id)).isZero();
     }
 
     @Test

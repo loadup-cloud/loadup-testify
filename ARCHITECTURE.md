@@ -4,13 +4,13 @@ Testify 以 JUnit 测试调用为数据隔离单位。业务夹具描述数据�
 
 ## 制品与包边界
 
-Testify 发布一个 `io.github.loadup-cloud:loadup-testify-spring-boot-starter` JAR。夹具契约和运行实现具有相同的消费入口和发布周期，由 Java 包区分职责。源码示例与集成测试放在测试源集。POM 导入 Framework BOM 管理 LoadUp 依赖。
+Testify 发布一个 `io.github.loadup-cloud:loadup-testify` JAR。夹具契约和运行实现具有相同的消费入口和发布周期，由 Java 包区分职责。源码示例与集成测试放在测试源集。POM 导入 Framework BOM 管理 LoadUp 依赖。
 
 ```mermaid
 flowchart LR
     Consumer["消费项目的测试"]
     Samples["src/test：示例与回归"]
-    subgraph Starter["loadup-testify-spring-boot-starter"]
+    subgraph Starter["loadup-testify"]
         API["fixture：计划、键和断言契约"]
         Runtime["starter.fixture：JUnit 扩展、JDBC 会话和比较"]
         Runtime --> API
@@ -113,9 +113,12 @@ flowchart TD
 
 数据库期望按登记顺序执行，每次查询按完整键定位单行。缺行与字段不符可以轮询，多行命中或 SQL 错误立即失败。轮询使用单调时钟限定各条断言的等待时间，单次 JDBC 请求时限由数据源控制。数字、时间和 JSON 比较策略在 Starter 内部。数据库断言失败同样会进入清理。
 
+需要在业务读取快照内检验中间状态时，`assertNow()` 直接使用当前线程绑定的 JDBC 连接做单次查询。即时断言与延迟断言共享字段比较和唯一行校验。即时断言无需登记生命周期归属，由调用方负责数据准备与清理。
+
 ## 验证入口
 
 - `UserServiceIT`、`FixtureLifecycleIT` 和 `FixtureRelationsIT` 验证 MySQL 上的计划执行、精确断言、并行隔离、回滚和清理。
 - UPMS 消费试点在 PostgreSQL 18 上验证创建和查询部门下用户。
+- Pay 消费试点在 PostgreSQL 18 上验证 Payment、Acquire 和 Realtime 的按键即时断言。
 
 接入和运行命令见 [README](README.md)。

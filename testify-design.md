@@ -2,7 +2,7 @@
 
 **研发用 Java 写业务场景，Testify 按用例管理测试数据。** 采用初版的六步生命周期，把创建编号、前后清理、数据库校验时机和失败报告交给框架。研发在一个测试方法里看到三个事实：业务开始前有什么、调用了什么、应该发生什么。普通用例只需改一个 Java 文件。
 
-P1 已实现 `@TestifyTest`、单列唯一键夹具与同步数据库断言，并在真实 MySQL 上验证创建、查询、并行隔离和失败清理。JUnit 扩展注入每次调用独立的 `FixtureSession`。字段断言支持数值与字符串、带容差的时间及 JSON 结构。P2 增加复合键、父子表批量准备与异步等待，仓内 MySQL 集成测试已覆盖对应事务和收尾行为。UPMS 试点在真实 PostgreSQL 18 上通过创建及查询部门下用户两条用例，覆盖父子批量提交、复合键和用例级清理。
+P1 已实现 `@TestifyTest`、单列唯一键夹具与同步数据库断言，并在真实 MySQL 上验证创建、查询、并行隔离和失败清理。JUnit 扩展注入每次调用独立的 `FixtureSession`。字段断言支持数值与字符串、带容差的时间及 JSON 结构。P2 增加复合键、父子表批量准备与异步等待，仓内 MySQL 集成测试已覆盖对应事务和收尾行为。UPMS 试点在真实 PostgreSQL 18 上通过创建及查询部门下用户两条用例，覆盖父子批量提交、复合键和用例级清理。Pay 的 Payment、Acquire 和 Realtime 使用即时只读断言验证既有事务快照中的业务行，六个类共 70 个 PostgreSQL 测试实例通过。
 
 ## 1. 研发如何写第一条用例
 
@@ -41,7 +41,7 @@ class UserServiceIT {
 - `EXISTING_USER` 用 `insert` 声明要预置的行，`given` 在提交成功后返回已准备的数据。
 - `expect` 登记本例用户的状态期望。Testify 在测试方法成功返回后统一读库校验。
 
-**模块接入一次。** 在已有 Spring Boot 测试模块以 test scope 添加 `loadup-testify-spring-boot-starter`。需要 MySQL 时，在测试侧引入现有容器组件、驱动，并使用模块自己的 schema 或迁移脚本。模块维护者在 `src/test/java` 写一个 `UserFixture`，封装 users 表、业务键、合法输入默认值及常用数据库期望。Testify 提供通用的按键操作，业务含义归模块维护。
+**模块接入一次。** 在已有 Spring Boot 测试模块以 test scope 添加 `loadup-testify`。需要 MySQL 时，在测试侧引入现有容器组件、驱动，并使用模块自己的 schema 或迁移脚本。模块维护者在 `src/test/java` 写一个 `UserFixture`，封装 users 表、业务键、合法输入默认值及常用数据库期望。Testify 提供通用的按键操作，业务含义归模块维护。
 
 **研发逐例使用。** 新增测试时选择已有的业务夹具，调用真实服务，写出本例关心的断言。相同行为换姓名、金额或状态时，用 JUnit 的 `@ValueSource`、`@CsvSource` 或类型化 `@MethodSource`，夹具参数放在数据参数之后。若只验证纯计算逻辑，普通 JUnit 测试即可。
 

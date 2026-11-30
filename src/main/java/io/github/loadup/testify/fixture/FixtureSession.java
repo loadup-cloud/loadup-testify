@@ -25,6 +25,9 @@ public interface FixtureSession extends FixtureExpectations {
     /** Build, validate and commit the fixture plan before returning its data to the test. */
     <I, T> T given(TestifyFixture<I, T> fixture, I input);
 
+    /** Check a row immediately on the current JDBC connection without claiming it for cleanup. */
+    FixtureExpectations assertNow();
+
     /** Set the maximum polling time for each expectation registered through this view. */
     FixtureExpectations eventually(Duration timeout);
 

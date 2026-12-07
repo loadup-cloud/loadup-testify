@@ -37,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -139,8 +140,11 @@ class FixtureRelationsIT {
                 String tenant = tenant("cleanup-" + failBody);
                 assertThat(memberCount(jdbc, tenant)).isEqualTo(1);
                 assertThat(departmentCount(jdbc, tenant)).isEqualTo(1);
+                assertThat(departmentCount(jdbc, tenant + "-independent")).isZero();
             }
         } finally {
+            deleteSeed(tenant("cleanup-true-independent"));
+            deleteSeed(tenant("cleanup-false-independent"));
             deleteSeed(tenant("cleanup-true"));
             deleteSeed(tenant("cleanup-false"));
         }
@@ -183,6 +187,8 @@ class FixtureRelationsIT {
     private static TestExecutionSummary run(Class<?> testClass, boolean parallel) {
         var request = LauncherDiscoveryRequestBuilder.request()
                 .selectors(selectClass(testClass))
+                // The case classes stay disabled for IDE discovery and run only through this launcher.
+                .configurationParameter("junit.jupiter.conditions.deactivate", "org.junit.*DisabledCondition")
                 .configurationParameter("junit.jupiter.execution.parallel.enabled", Boolean.toString(parallel))
                 .configurationParameter("junit.jupiter.execution.parallel.config.strategy", "fixed")
                 .configurationParameter("junit.jupiter.execution.parallel.config.fixed.parallelism", "2")
@@ -192,6 +198,7 @@ class FixtureRelationsIT {
         return listener.getSummary();
     }
 
+    @Disabled("Executed by the enclosing lifecycle test")
     @TestifyTest(classes = TestApplication.class)
     @EnableTestContainers(value = ContainerType.MYSQL, reuse = false)
     @Execution(ExecutionMode.CONCURRENT)
@@ -231,6 +238,7 @@ class FixtureRelationsIT {
         }
     }
 
+    @Disabled("Executed by the enclosing lifecycle test")
     @TestifyTest(classes = TestApplication.class)
     @EnableTestContainers(value = ContainerType.MYSQL, reuse = false)
     static class RollbackCase {
@@ -249,6 +257,7 @@ class FixtureRelationsIT {
         }
     }
 
+    @Disabled("Executed by the enclosing lifecycle test")
     @TestifyTest(classes = TestApplication.class)
     @EnableTestContainers(value = ContainerType.MYSQL, reuse = false)
     static class TimeoutCase {
@@ -259,6 +268,7 @@ class FixtureRelationsIT {
         }
     }
 
+    @Disabled("Executed by the enclosing lifecycle test")
     @TestifyTest(classes = TestApplication.class)
     @EnableTestContainers(value = ContainerType.MYSQL, reuse = false)
     static class CleanupFailureCases {
@@ -269,6 +279,10 @@ class FixtureRelationsIT {
         @ValueSource(booleans = {true, false})
         void unownedChildPreventsParentCleanup(boolean failBody, FixtureSession db) {
             String tenant = tenant("cleanup-" + failBody);
+            RowKey independent = RowKey.of(
+                    "fixture_department", Map.of("tenant_id", tenant + "-independent", "department_id", DEPARTMENT_ID));
+            // Reverse cleanup reaches this unrelated key after the blocked parent.
+            db.given(key -> FixturePlan.of(key, insert(key, Map.of("name", "Independent"))), independent);
             db.given(DEPARTMENT, new DepartmentInput(tenant, DEPARTMENT_ID));
             jdbc.sql("INSERT INTO fixture_member VALUES (?, ?, ?, ?)")
                     .params(tenant, "blocker", DEPARTMENT_ID, "ACTIVE")

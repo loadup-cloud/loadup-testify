@@ -42,6 +42,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -102,6 +103,27 @@ class FixtureLifecycleIT {
             assertThat(rowCount(sentinel)).isEqualTo(1);
         } finally {
             jdbc.sql("DELETE FROM users WHERE user_id = ?").param(sentinel).update();
+        }
+    }
+
+    @Test
+    void reserveReplacesStaleBusinessRowsButAnImmediateReadDoesNotClaimItsRow() {
+        String owned = ReadOnlyCase.OWNED;
+        String external = ReadOnlyCase.EXTERNAL;
+        try {
+            jdbc.sql("INSERT INTO users (user_id, user_name) VALUES (?, ?), (?, ?)")
+                    .params(owned, "Stale", external, "Externally managed")
+                    .update();
+
+            TestExecutionSummary result = run(ReadOnlyCase.class, false);
+            assertThat(result.getFailures()).isEmpty();
+            assertThat(result.getTestsSucceededCount()).isEqualTo(1);
+            assertThat(rowCount(owned)).isZero();
+            assertThat(rowCount(external)).isEqualTo(1);
+        } finally {
+            jdbc.sql("DELETE FROM users WHERE user_id IN (?, ?)")
+                    .params(owned, external)
+                    .update();
         }
     }
 
@@ -173,6 +195,8 @@ class FixtureLifecycleIT {
     private TestExecutionSummary run(Class<?> testClass, boolean parallel) {
         var request = LauncherDiscoveryRequestBuilder.request()
                 .selectors(selectClass(testClass))
+                // The case classes stay disabled for IDE discovery and run only through this launcher.
+                .configurationParameter("junit.jupiter.conditions.deactivate", "org.junit.*DisabledCondition")
                 .configurationParameter("junit.jupiter.execution.parallel.enabled", Boolean.toString(parallel))
                 .configurationParameter("junit.jupiter.execution.parallel.config.strategy", "fixed")
                 .configurationParameter("junit.jupiter.execution.parallel.config.fixed.parallelism", "2")
@@ -189,6 +213,29 @@ class FixtureLifecycleIT {
                 .single();
     }
 
+    @Disabled("Executed by the enclosing lifecycle test")
+    @TestifyTest(classes = TestApplication.class)
+    @EnableTestContainers(value = ContainerType.MYSQL, reuse = false)
+    static class ReadOnlyCase {
+        static final String OWNED = UUID.randomUUID().toString();
+        static final String EXTERNAL = UUID.randomUUID().toString();
+
+        @Autowired
+        private JdbcClient jdbc;
+
+        @Test
+        void replaceReservedRowAndReadExternalRow(FixtureSession db) {
+            RowKey row = RowKey.of("users", "user_id", OWNED);
+            db.given(key -> FixturePlan.of(key, reserve(key)), row);
+            jdbc.sql("INSERT INTO users (user_id, user_name) VALUES (?, ?)")
+                    .params(OWNED, "Replacement")
+                    .update();
+            db.expect(row, "user_name", "Replacement");
+            db.assertNow().expect(RowKey.of("users", "user_id", EXTERNAL), "user_name", "Externally managed");
+        }
+    }
+
+    @Disabled("Executed by the enclosing lifecycle test")
     @TestifyTest(classes = TestApplication.class)
     @EnableTestContainers(value = ContainerType.MYSQL, reuse = false)
     @Execution(ExecutionMode.CONCURRENT)
@@ -208,6 +255,7 @@ class FixtureLifecycleIT {
         }
     }
 
+    @Disabled("Executed by the enclosing lifecycle test")
     @TestifyTest(classes = TestApplication.class)
     @EnableTestContainers(value = ContainerType.MYSQL, reuse = false)
     static class ColumnCases {
@@ -245,6 +293,7 @@ class FixtureLifecycleIT {
         }
     }
 
+    @Disabled("Executed by the enclosing lifecycle test")
     @TestifyTest(classes = TestApplication.class)
     @EnableTestContainers(value = ContainerType.MYSQL, reuse = false)
     static class FailedCases {

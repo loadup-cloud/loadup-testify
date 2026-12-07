@@ -12,7 +12,7 @@ flowchart LR
     Samples["src/test：示例与回归"]
     subgraph Starter["loadup-testify"]
         API["fixture：计划、键和断言契约"]
-        Runtime["starter.fixture：JUnit 扩展、JDBC 会话和比较"]
+        Runtime["starter：JUnit 扩展、JDBC 会话和比较"]
         Runtime --> API
     end
     Boot["Spring Boot Test 和 Spring JDBC"]
@@ -34,8 +34,8 @@ flowchart LR
 | 位置 | 职责 |
 | --- | --- |
 | `io.github.loadup.testify.fixture` | Java 标准库定义的 `TestifyFixture`、`FixturePlan`、`RowKey`、`FixtureSession` 和 `FixtureExpectations`。 |
-| `io.github.loadup.testify.starter.fixture` | `@TestifyTest`、会话解析、计划执行、字段比较、异步校验和清理。 |
-| `src/test` | MySQL Testcontainers、示例服务、建表脚本和生命周期回归。消费工程自选容器和 JDBC 驱动。 |
+| `io.github.loadup.testify.starter` | `@TestifyTest`、会话解析、计划执行、字段比较、异步校验和清理。 |
+| `src/test` | MySQL、PostgreSQL 和 H2 集成测试、示例服务及建表脚本。消费工程自选容器和 JDBC 驱动。 |
 
 ## 装配和会话
 
@@ -117,7 +117,10 @@ flowchart TD
 
 ## 验证入口
 
-- `UserServiceIT`、`FixtureLifecycleIT` 和 `FixtureRelationsIT` 验证 MySQL 上的计划执行、精确断言、并行隔离、回滚和清理。
+- `FixturePlanTest` 验证键与计划的输入校验及不可变快照。
+- MySQL 套件覆盖 Service 调用、单键与复合键、事务回滚、并行隔离、异步断言、预清理及失败收尾。
+- `PostgresFixtureIT` 覆盖复合键、按业务键预留数据库生成的记录，以及 JSONB、带时区时间、数值和 SQL NULL。
+- `FixtureEntryPointsIT` 和 `MockMvcFixtureIT` 使用应用自配的 H2 数据源，验证 Facade、随机端口 HTTP 和 MockMvc 接入。`SessionConfigurationIT` 验证请求夹具时会拒绝数据源不匹配的事务管理器。
 - UPMS 消费试点在 PostgreSQL 18 上验证创建和查询部门下用户。
 - Pay 消费试点在 PostgreSQL 18 上验证 Payment、Acquire 和 Realtime 的按键即时断言。
 

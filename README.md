@@ -169,11 +169,16 @@ db.eventually(Duration.ofSeconds(3)).expect(row, "status", "PROCESSED");
 
 ## 5. 运行与排查
 
-在 Testify 根目录定向运行 MySQL 集成测试。需要可用的 Docker 和 `mysql:8.0`。
+在 Testify 根目录运行项目验证。Surefire 执行 `*Test`，Failsafe 执行 `*IT`。集成测试失败或未发现集成测试都会使验证失败。完整验证需要 Java 25，以及能运行 MySQL 和 PostgreSQL 容器的 Docker。
 
 ```bash
-mvnd -B -ntp -T 1 clean test \
-  -Dtest=UserServiceIT,FixtureLifecycleIT,FixtureRelationsIT
+mvnd -B -ntp -T 1 clean verify
+```
+
+只验证使用应用自配 H2 数据源的 Facade、HTTP 和 MockMvc 接入时，无需 Docker。
+
+```bash
+mvnd -B -ntp -T 1 clean verify -Dit.test=FixtureEntryPointsIT,MockMvcFixtureIT
 ```
 
 业务模块沿用自己的 Surefire 或 Failsafe 配置。断言失败会显示表、键、列及期望和实际值。轮询超时保留最后一次差异。若测试同时发生清理异常，JUnit 会将其附加到首个失败。
@@ -185,4 +190,3 @@ mvnd -B -ntp -T 1 clean test \
 - [总体架构与流程图](ARCHITECTURE.md)
 - [夹具接口](src/main/java/io/github/loadup/testify/fixture)
 - [父子表事务与异步断言测试](src/test/java/io/github/loadup/testify/test/service/FixtureRelationsIT.java)
-- [设计与实施记录](testify-design.md)

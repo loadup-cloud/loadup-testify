@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package io.github.loadup.testify.starter.fixture;
+package io.github.loadup.testify.starter;
 
 record MatchResult(boolean isPassed, Object actual, Object expected, String message) {
     static MatchResult pass() {

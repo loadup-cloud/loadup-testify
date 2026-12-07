@@ -30,7 +30,7 @@ import io.github.loadup.testify.fixture.FixturePlan;
 import io.github.loadup.testify.fixture.FixtureSession;
 import io.github.loadup.testify.fixture.RowKey;
 import io.github.loadup.testify.fixture.TestifyFixture;
-import io.github.loadup.testify.starter.fixture.TestifyTest;
+import io.github.loadup.testify.starter.TestifyTest;
 import io.github.loadup.testify.test.TestApplication;
 import io.github.loadup.testify.test.model.User;
 import java.math.BigDecimal;

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package io.github.loadup.testify.starter.fixture;
+package io.github.loadup.testify.starter;
 
 import io.github.loadup.testify.fixture.FixtureSession;
 import javax.sql.DataSource;

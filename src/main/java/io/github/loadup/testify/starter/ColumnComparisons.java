@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package io.github.loadup.testify.starter.fixture;
+package io.github.loadup.testify.starter;
 
 import java.math.BigDecimal;
 import java.sql.Date;

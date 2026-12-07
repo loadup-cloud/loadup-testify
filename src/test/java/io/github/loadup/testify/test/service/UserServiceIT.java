@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.loadup.components.testcontainers.annotation.ContainerType;
 import io.github.loadup.components.testcontainers.annotation.EnableTestContainers;
 import io.github.loadup.testify.fixture.FixtureSession;
-import io.github.loadup.testify.starter.fixture.TestifyTest;
+import io.github.loadup.testify.starter.TestifyTest;
 import io.github.loadup.testify.test.TestApplication;
 import io.github.loadup.testify.test.model.User;
 import org.junit.jupiter.api.Test;

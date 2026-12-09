@@ -35,6 +35,9 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-build
+        with:
+          # Full verification owns the shared dependency cache.
+          cache-read-only: 'false'
 
       - name: Check Docker for integration tests
         run: docker info

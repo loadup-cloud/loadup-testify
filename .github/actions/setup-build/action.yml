@@ -1,6 +1,9 @@
 name: Set up Modules build
 description: Install Temurin 25, configure Maven Packages access, and optionally install Maven Daemon.
 inputs:
+  cache-read-only:
+    description: Restore Maven dependencies without saving the cache.
+    default: 'false'
   install-mvnd:
     description: Install Maven Daemon for build and publish jobs.
     default: 'true'
@@ -12,7 +15,10 @@ runs:
         distribution: temurin
         java-version: '25'
         cache: maven
-        cache-dependency-path: '**/pom.xml'
+        cache-read-only: ${{ inputs.cache-read-only }}
+        cache-dependency-path: |
+          **/pom.xml
+          .github/actions/setup-build/action.yml
         server-id: github
         server-username-env-var: MAVEN_USERNAME
         server-password-env-var: MAVEN_TOKEN

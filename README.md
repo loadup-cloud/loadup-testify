@@ -192,3 +192,5 @@ mvnd -B -ntp -T 1 clean verify -Dit.test=FixtureEntryPointsIT,MockMvcFixtureIT
 - [父子表事务与异步断言测试](src/test/java/io/github/loadup/testify/test/service/FixtureRelationsIT.java)
 
 测试源集在 JUnit 中调用 ModuleBoundaries.check("io.github.loadup.modules.gotone") 检查生产包。传入实际业务根包。规则覆盖领域反向依赖、应用访问远端 HTTP 契约、服务直连基础设施及跨域实现依赖。Testify 只在 test scope 引入。
+
+规则检查整个 `app` 包及其子包。只有直接标注 `@AutoConfiguration` 的类可以引用本模块同一 JAR 或同一编译输出目录下的 `infrastructure`。无法确认来源时拒绝该依赖。跨业务调用应使用公开契约，禁止引用其他业务的 `app`、`domain`、`adapter`、`web` 和 `infrastructure`。共享类型 `io.github.loadup.commons.domain` 不属于业务领域实现。

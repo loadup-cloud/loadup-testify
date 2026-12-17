@@ -52,6 +52,5 @@ CREATE TABLE IF NOT EXISTS fixture_member
     member_id     VARCHAR(30) NOT NULL,
     department_id VARCHAR(30) NOT NULL,
     status        VARCHAR(30) NOT NULL,
-    PRIMARY KEY (tenant_id, member_id),
-    FOREIGN KEY (tenant_id, department_id) REFERENCES fixture_department (tenant_id, department_id)
+    PRIMARY KEY (tenant_id, member_id)
 ) ENGINE=InnoDB;

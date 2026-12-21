@@ -17,6 +17,7 @@
 package io.github.loadup.testify.test.service;
 
 import static io.github.loadup.testify.fixture.FixturePlan.insert;
+import static io.github.loadup.testify.fixture.FixturePlan.reserve;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
@@ -30,6 +31,7 @@ import io.github.loadup.testify.fixture.TestifyFixture;
 import io.github.loadup.testify.starter.TestifyTest;
 import io.github.loadup.testify.test.TestApplication;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -48,6 +50,7 @@ import org.junit.platform.launcher.core.LauncherFactory;
 import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
 import org.junit.platform.launcher.listeners.TestExecutionSummary;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 @TestifyTest(classes = TestApplication.class)
@@ -65,19 +68,18 @@ class FixtureRelationsIT {
         return FixturePlan.of(
                 member,
                 insert(department, Map.of("name", "Engineering")),
-                insert(member, Map.of("department_id", input.memberDepartment(), "status", "PENDING")));
+                insert(member, memberColumns(input.status())));
     };
 
     @Autowired
     private JdbcClient jdbc;
 
     @Test
-    void commitsParentChildDataAndCleansOnlyItsTenantInForeignKeyOrder() {
+    void commitsParentChildDataAndCleansOnlyItsTenant() {
         String sentinel = tenant("sentinel");
-        seed(sentinel);
-        // Exercise reverse-order pre-clean as well as final cleanup with foreign keys enabled.
-        seed(tenant("grace"));
         try {
+            seed(sentinel);
+            seed(tenant("grace"));
             TestExecutionSummary result = run(ParallelCases.class, true);
 
             assertThat(result.getFailures()).isEmpty();
@@ -134,20 +136,36 @@ class FixtureRelationsIT {
                     .orElseThrow();
             assertThat(primary.getSuppressed())
                     .singleElement()
-                    .satisfies(error -> assertThat(error).hasMessage("Testify fixture cleanup failed"));
-            assertThat(failures).anySatisfy(error -> assertThat(error).hasMessage("Testify fixture cleanup failed"));
+                    .satisfies(FixtureRelationsIT::assertReverseCleanupFailure);
+            assertThat(failures).anySatisfy(FixtureRelationsIT::assertReverseCleanupFailure);
             for (boolean failBody : List.of(true, false)) {
-                String tenant = tenant("cleanup-" + failBody);
-                assertThat(memberCount(jdbc, tenant)).isEqualTo(1);
-                assertThat(departmentCount(jdbc, tenant)).isEqualTo(1);
-                assertThat(departmentCount(jdbc, tenant + "-independent")).isZero();
+                assertThat(jdbc.sql("SELECT department_id FROM fixture_department WHERE tenant_id = ?")
+                                .param(tenant("cleanup-" + failBody))
+                                .query(String.class)
+                                .list())
+                        .containsExactly("unowned");
             }
         } finally {
-            deleteSeed(tenant("cleanup-true-independent"));
-            deleteSeed(tenant("cleanup-false-independent"));
             deleteSeed(tenant("cleanup-true"));
             deleteSeed(tenant("cleanup-false"));
         }
+    }
+
+    private static void assertReverseCleanupFailure(Throwable failure) {
+        assertThat(failure).hasMessage("Testify fixture cleanup failed");
+        assertThat(failure.getCause()).hasMessageStartingWith("Cleaning fixture row failed: cleanup_member_");
+        assertThat(failure.getSuppressed())
+                .singleElement()
+                .satisfies(error -> assertThat(error)
+                        .hasMessageStartingWith("Cleaning fixture row failed: cleanup_department_"));
+    }
+
+    private static Map<String, Object> memberColumns(String status) {
+        // Allow SQL NULL to reach the database and fail the NOT NULL constraint during preparation.
+        var columns = new HashMap<String, Object>();
+        columns.put("department_id", DEPARTMENT_ID);
+        columns.put("status", status);
+        return columns;
     }
 
     private void seed(String tenant) {
@@ -214,7 +232,7 @@ class FixtureRelationsIT {
         @ValueSource(strings = {"ada", "grace"})
         void startsAnIndependentTransactionAfterPreparation(String name, FixtureSession db) throws Exception {
             String tenant = tenant(name);
-            RowKey member = db.given(DEPARTMENT, new DepartmentInput(tenant, DEPARTMENT_ID));
+            RowKey member = db.given(DEPARTMENT, new DepartmentInput(tenant, "PENDING"));
             assertThat(jdbc.sql("SELECT status FROM fixture_member WHERE tenant_id = ? AND member_id = ?")
                             .params(tenant, MEMBER_ID)
                             .query(String.class)
@@ -249,8 +267,9 @@ class FixtureRelationsIT {
         void parentInsertIsAlreadyRolledBackBeforeCleanup(FixtureSession db) {
             String tenant = tenant("rollback");
 
-            assertThatThrownBy(() -> db.given(DEPARTMENT, new DepartmentInput(tenant, "missing-department")))
+            assertThatThrownBy(() -> db.given(DEPARTMENT, new DepartmentInput(tenant, null)))
                     .isInstanceOf(IllegalStateException.class)
+                    .hasCauseInstanceOf(DataIntegrityViolationException.class)
                     .hasMessageContaining("Inserting fixture row failed: fixture_member");
             assertThat(departmentCount(jdbc, tenant)).isZero();
             assertThat(memberCount(jdbc, tenant)).isZero();
@@ -263,7 +282,7 @@ class FixtureRelationsIT {
     static class TimeoutCase {
         @Test
         void pendingNeverBecomesActive(FixtureSession db) {
-            RowKey member = db.given(DEPARTMENT, new DepartmentInput(tenant("timeout"), DEPARTMENT_ID));
+            RowKey member = db.given(DEPARTMENT, new DepartmentInput(tenant("timeout"), "PENDING"));
             db.eventually(Duration.ofMillis(200)).expect(member, "status", "ACTIVE");
         }
     }
@@ -277,15 +296,26 @@ class FixtureRelationsIT {
 
         @ParameterizedTest
         @ValueSource(booleans = {true, false})
-        void unownedChildPreventsParentCleanup(boolean failBody, FixtureSession db) {
+        void missingTablesFailCleanupInReverseOrder(boolean failBody, FixtureSession db) {
             String tenant = tenant("cleanup-" + failBody);
-            RowKey independent = RowKey.of(
-                    "fixture_department", Map.of("tenant_id", tenant + "-independent", "department_id", DEPARTMENT_ID));
-            // Reverse cleanup reaches this unrelated key after the blocked parent.
-            db.given(key -> FixturePlan.of(key, insert(key, Map.of("name", "Independent"))), independent);
-            db.given(DEPARTMENT, new DepartmentInput(tenant, DEPARTMENT_ID));
-            jdbc.sql("INSERT INTO fixture_member VALUES (?, ?, ?, ?)")
-                    .params(tenant, "blocker", DEPARTMENT_ID, "ACTIVE")
+            RowKey independent =
+                    RowKey.of("fixture_department", Map.of("tenant_id", tenant, "department_id", DEPARTMENT_ID));
+            String suffix = UUID.randomUUID().toString().replace("-", "");
+            RowKey department = RowKey.of("cleanup_department_" + suffix, "id", 1);
+            RowKey member = RowKey.of("cleanup_member_" + suffix, "id", 1);
+            // Only invocation-specific tables disappear between successful pre-clean and final cleanup.
+            try {
+                jdbc.sql("CREATE TABLE " + department.table() + " (id INT PRIMARY KEY)").update();
+                jdbc.sql("CREATE TABLE " + member.table() + " (id INT PRIMARY KEY)").update();
+                db.given(
+                        key -> FixturePlan.of(
+                                key, insert(key, Map.of("name", "Independent")), reserve(department), reserve(member)),
+                        independent);
+            } finally {
+                jdbc.sql("DROP TABLE IF EXISTS " + member.table() + ", " + department.table()).update();
+            }
+            jdbc.sql("INSERT INTO fixture_department VALUES (?, ?, ?)")
+                    .params(tenant, "unowned", "Unowned")
                     .update();
             if (failBody) {
                 throw new AssertionError("business assertion failed");
@@ -293,5 +323,5 @@ class FixtureRelationsIT {
         }
     }
 
-    private record DepartmentInput(String tenant, String memberDepartment) {}
+    private record DepartmentInput(String tenant, String status) {}
 }
